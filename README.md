@@ -4,13 +4,15 @@ Select code in VS Code, leave an inline comment, and continue the conversation w
 
 ## Install
 
-Run `npm run package` to build `dist/llm-review-0.7.0.vsix`, then choose **Extensions: Install from VSIX…** in VS Code. You can also install the package from the terminal.
+Run `npm run package` to build `dist/llm-review-0.7.2.vsix`, then choose **Extensions: Install from VSIX…** in VS Code. You can also install the package from the terminal.
 
 ```sh
-code --install-extension dist/llm-review-0.7.0.vsix
+code --install-extension dist/llm-review-0.7.2.vsix
 ```
 
 Use desktop VS Code 1.90 or later and Node.js 18 or later on the machine holding the worktree. **Finish Review** also uses the Codex CLI on that machine. It requires a version with `codex queue --resume`; the adapter targets CLI 0.174.0. Set **LLM Review › Codex Executable** to an absolute path if VS Code cannot find `codex`. Building the VSIX uses Python 3.
+
+If you installed an earlier build as `local-tools.llm-review`, disable or uninstall it before enabling `lampwins.llm-review`, then reload VS Code. The new extension reads the same review history. Links saved in earlier conversations still target the old extension ID. Open the thread through **Browse Review Threads** or **Browse Completed Reviews**, or run the updated CLI’s `show THREAD_ID` to get its new link.
 
 ## Review a worktree
 
@@ -85,3 +87,9 @@ Use `--workspace /path/to/worktree` to select a checkout explicitly, including i
 ## Development
 
 Open this source folder in VS Code and press **F5** to launch an Extension Development Host. Run `npm test` for the automated tests and `npm run test:host` from a desktop session for a smoke test in an isolated VS Code profile.
+
+## Publishing
+
+In the Visual Studio Marketplace, open the `lampwins` publisher and create a **Trusted Publishing** policy with repository owner `lampwins`, repository `llm-review`, and workflow filename `publish.yaml`. Leave **Environment** empty. [Microsoft’s Trusted Publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
+
+To release, push a Git tag matching the version in `package.json`, such as `v0.7.2` for version `0.7.2`. GitHub Actions runs the unit tests, packages the extension, and runs the VS Code extension host test on the tagged commit. Once those checks pass, the publish job uses OIDC to publish to the Marketplace. Pull requests and pushes to `main` also run the tests.

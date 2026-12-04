@@ -4,8 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { readThread } = require('./store');
+const { extensionId } = require('./review-file');
 
-const extensionId = 'local-tools.llm-review';
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const queryPattern = new RegExp('^workspace=([\\s\\S]+)&id=(' + uuid + ')$');
 const pendingPattern = new RegExp('^([0-9a-f]{64})\\.(\\d+)\\.(' + uuid + ')\\.(' + uuid + ')$');

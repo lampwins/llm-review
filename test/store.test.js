@@ -350,7 +350,8 @@ test('uses the personal CLI and existing review history after a worktree directo
   assert.equal(moved.id, id);
   const url = new URL(moved.threadUrl);
   assert.equal(url.protocol, 'vscode:');
-  assert.equal(url.host, 'local-tools.llm-review');
+  const { publisher, name } = require('../package.json');
+  assert.equal(url.host, publisher + '.' + name);
   assert.equal(url.pathname, '/thread');
   assert.equal(url.searchParams.get('workspace'), await fs.realpath(target));
   assert.equal(url.searchParams.get('id'), id);

@@ -15,7 +15,8 @@ async function until(check, message) {
 }
 
 async function exercise(vscode, workspace, node) {
-  const extension = vscode.extensions.getExtension('local-tools.llm-review');
+  const { extensionId } = require('../../src/review-file');
+  const extension = vscode.extensions.getExtension(extensionId);
   assert.ok(extension, 'extension discovered');
   await extension.activate();
   const cli = async (...args) => {
@@ -42,6 +43,7 @@ async function exercise(vscode, workspace, node) {
   const [record] = JSON.parse(await cli('list', '--json'));
   const { parseThreadUri } = require(path.join(extension.extensionPath, 'src', 'thread-links'));
   const { threadUrl } = require(path.join(extension.extensionPath, 'src', 'review-file'));
+  assert.equal(vscode.Uri.parse(record.threadUrl).authority, extension.id);
   assert.deepEqual(parseThreadUri(vscode.Uri.parse(record.threadUrl)), { root: await fs.realpath(workspace), id: record.id });
   const unusualPath = path.join(workspace, 'paths + &id= %2F #()');
   assert.deepEqual(parseThreadUri(vscode.Uri.parse(threadUrl(unusualPath, record.id))), { root: unusualPath, id: record.id });

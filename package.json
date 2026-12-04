@@ -1,15 +1,25 @@
 {
   "name": "llm-review",
   "displayName": "LLM Review",
-  "description": "Discuss code selections with your coding agent in persistent review threads for each worktree.",
-  "version": "0.7.0",
-  "publisher": "local-tools",
+  "description": "Review AI-generated code with inline comments, follow up with your coding agent, and keep a review history for each worktree.",
+  "version": "0.7.2",
+  "icon": "media/icon.png",
+  "publisher": "lampwins",
+  "author": "John Anderson",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lampwins/llm-review.git"
+  },
+  "homepage": "https://github.com/lampwins/llm-review#readme",
+  "bugs": { "url": "https://github.com/lampwins/llm-review/issues" },
+  "keywords": ["code review", "inline comments", "worktree", "coding agent", "LLM", "Codex", "Claude Code"],
   "private": true,
   "engines": {
     "vscode": "^1.90.0",
     "node": ">=18"
   },
-  "categories": ["Other"],
+  "categories": ["AI"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "virtualWorkspaces": false,
@@ -21,11 +31,16 @@
   "activationEvents": ["onStartupFinished", "onUri"],
   "main": "./src/extension.js",
   "bin": { "llm-review": "./bin/llm-review.js" },
+  "files": ["README.md", "license.txt", "media/icon.png", "src/*.js", "bin/*.js", "skills/review-followup/SKILL.md"],
   "scripts": {
     "test": "node --test test/*.test.js",
     "test:host": "node scripts/test-host.js",
     "install:skill": "node src/install-skill.js",
-    "package": "python3 scripts/package.py"
+    "package": "python3 scripts/package.py",
+    "publish:marketplace": "vsce publish"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
   },
   "contributes": {
     "views": {

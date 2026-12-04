@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - name: Package the extension
+        run: npx @vscode/vsce package --out "$RUNNER_TEMP/llm-review.vsix"
+      - name: Install VS Code for the extension host test
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://update.code.visualstudio.com/latest/linux-deb-x64/stable \
+            --output "$RUNNER_TEMP/code.deb"
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$RUNNER_TEMP/code.deb"
+      - name: Run the extension host test
+        run: xvfb-run -a npm run test:host
