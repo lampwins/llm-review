@@ -1,0 +1,18 @@
+---
+name: review-followup
+description: Address existing inline comments from the LLM Review VS Code extension in the current coding-agent session. Use when asked to pick up a worktree’s review, respond to reviewer feedback, or continue after the reviewer answers.
+---
+
+# Review follow-up
+
+Start in the directory the user names, or the current directory when they omit a path. Find the nearest enclosing folder containing `.llm-review/cli.js`, including the starting directory itself. Stop at its Git worktree root. For a non-Git workspace, use the reviewed folder directly. If the helper is missing, report the path you checked and ask for the reviewed folder if needed.
+
+Work in that folder throughout this pass. Read `.llm-review/review.md` once at the start. It contains the open threads, original code selections, conversations, and a reviewer event ID in each thread’s conditional resolve command. Capture those IDs for this pass. If the user supplied a specific submission file, use its thread list and event IDs instead. An empty review is complete.
+
+For each thread:
+
+1. Check the current conversation with `node .llm-review/cli.js show THREAD_ID --json`. Skip resolved threads. If an agent has already asked a question and is still waiting for the reviewer, leave that thread open without repeating the question.
+2. Inspect the current source alongside the saved selection. The excerpt may come from an unsaved buffer or an earlier revision. Address the requested change in this worktree and verify it with relevant checks. If you need a decision, post the question in the thread and continue with the others.
+3. Post a concise reply with `node .llm-review/cli.js reply THREAD_ID --stdin`, supplying the reply on standard input. Include what changed or the answer to the reviewer’s question. For an addressed thread, run `node .llm-review/cli.js resolve THREAD_ID --if-reviewer-event EVENT_ID` with the ID captured at the start. If the reviewer added feedback in the meantime, leave the newer update open for the next pass.
+
+Summarize the changes, verification, and any threads awaiting a human answer in the invoking conversation. The next invocation picks up replies and reopened threads.

@@ -1,0 +1,109 @@
+{
+  "name": "llm-review",
+  "displayName": "LLM Review",
+  "description": "Discuss code selections with your coding agent in persistent review threads for each worktree.",
+  "version": "0.7.0",
+  "publisher": "local-tools",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=18"
+  },
+  "categories": ["Other"],
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Inline review and local history are available. Connecting to Codex requires a trusted workspace."
+    }
+  },
+  "activationEvents": ["onStartupFinished", "onUri"],
+  "main": "./src/extension.js",
+  "bin": { "llm-review": "./bin/llm-review.js" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:host": "node scripts/test-host.js",
+    "install:skill": "node src/install-skill.js",
+    "package": "python3 scripts/package.py"
+  },
+  "contributes": {
+    "views": {
+      "explorer": [
+        { "id": "llmReview.reviewTotals", "name": "File Totals", "contextualTitle": "LLM Review", "visibility": "hidden" }
+      ]
+    },
+    "commands": [
+      { "command": "llmReview.addComment", "category": "LLM Review", "title": "Add Review Comment" },
+      { "command": "llmReview.browse", "category": "LLM Review", "title": "Browse Review Threads" },
+      { "command": "llmReview.browseCompletedReviews", "category": "LLM Review", "title": "Browse Completed Reviews", "icon": "$(history)" },
+      { "command": "llmReview.showFileTotals", "category": "LLM Review", "title": "Show File Totals in Comments" },
+      { "command": "llmReview.finishReview", "category": "LLM Review", "title": "Finish Review", "icon": "$(send)", "enablement": "isWorkspaceTrusted" },
+      { "command": "llmReview.completeReview", "category": "LLM Review", "title": "Complete Review", "icon": "$(archive)" },
+      { "command": "llmReview.selectCodexSession", "category": "LLM Review", "title": "Select Codex Session", "enablement": "isWorkspaceTrusted" },
+      { "command": "llmReview.openReviewFile", "category": "LLM Review", "title": "Open Review File" },
+      { "command": "llmReview.installReviewSkill", "category": "LLM Review", "title": "Install Review Follow-Up Skill" },
+      { "command": "llmReview.post", "title": "Post Comment", "enablement": "!commentIsEmpty" },
+      { "command": "llmReview.discard", "title": "Discard Draft", "icon": "$(close)" },
+      { "command": "llmReview.resolve", "title": "Resolve Thread", "icon": "$(check)" },
+      { "command": "llmReview.reopen", "title": "Reopen Thread", "icon": "$(debug-restart)" },
+      { "command": "llmReview.original", "title": "Show Original Selection", "icon": "$(go-to-file)" }
+    ],
+    "keybindings": [
+      {
+        "command": "llmReview.addComment",
+        "key": "ctrl+k ctrl+;",
+        "mac": "cmd+k cmd+;",
+        "when": "editorTextFocus && workspaceFolderCount > 0 && resourceScheme =~ /^(file|git|vscode-remote)$/"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "llmReview.showFileTotals", "when": "view == workbench.panel.comments" },
+        { "command": "llmReview.completeReview", "when": "view == workbench.panel.comments", "group": "llmReview@1" },
+        { "command": "llmReview.completeReview", "when": "view == llmReview.reviewTotals", "group": "navigation" },
+        { "command": "llmReview.browseCompletedReviews", "when": "view == workbench.panel.comments || view == llmReview.reviewTotals", "group": "llmReview@2" }
+      ],
+      "editor/context": [
+        {
+          "command": "llmReview.addComment",
+          "group": "navigation@100",
+          "when": "workspaceFolderCount > 0 && resourceScheme =~ /^(file|git|vscode-remote)$/"
+        }
+      ],
+      "commandPalette": [
+        { "command": "llmReview.post", "when": "false" },
+        { "command": "llmReview.discard", "when": "false" },
+        { "command": "llmReview.resolve", "when": "false" },
+        { "command": "llmReview.reopen", "when": "false" },
+        { "command": "llmReview.original", "when": "false" }
+      ],
+      "comments/commentThread/context": [
+        { "command": "llmReview.post", "group": "inline", "when": "commentController == llm-review" }
+      ],
+      "comments/commentThread/title": [
+        { "command": "llmReview.discard", "group": "navigation", "when": "commentController == llm-review && commentThreadIsEmpty" },
+        { "command": "llmReview.resolve", "group": "navigation@1", "when": "commentController == llm-review && commentThread == open" },
+        { "command": "llmReview.reopen", "group": "navigation@1", "when": "commentController == llm-review && commentThread == resolved" },
+        { "command": "llmReview.original", "group": "navigation@2", "when": "commentController == llm-review && !commentThreadIsEmpty" },
+        { "command": "llmReview.finishReview", "group": "navigation@3", "when": "commentController == llm-review && !commentThreadIsEmpty && isWorkspaceTrusted" }
+      ]
+    },
+    "configuration": {
+      "title": "LLM Review",
+      "properties": {
+        "llmReview.codexExecutable": {
+          "type": "string",
+          "scope": "machine",
+          "default": "codex",
+          "description": "Codex CLI executable on the machine hosting the worktree. Set its absolute path if VS Code cannot find it on PATH."
+        },
+        "llmReview.author": {
+          "type": "string",
+          "default": "Reviewer",
+          "description": "Name shown on your review comments and thread status changes."
+        }
+      }
+    }
+  }
+}
