@@ -96,6 +96,9 @@ test('concurrent finishes claim one immutable batch and send only new reviewer c
 
 test('an interrupted sender requires an explicit retry of its frozen snapshot', async t => {
   const root = await workspace(t);
+  await fs.mkdir(path.join(root, 'src'));
+  const file = path.join(root, 'src/mode.js');
+  await fs.writeFile(file, '// first\nlet x = 1;');
   const id = await open(root);
   await setBinding(root, session);
   const run = "require(process.argv[1]).beginSubmission(process.argv[2], process.argv[3]).then(r => console.log(JSON.stringify(r)))";
@@ -104,10 +107,12 @@ test('an interrupted sender requires an explicit retry of its frozen snapshot', 
   const uncertain = await beginSubmission(root, session);
   assert.deepEqual(uncertain, { status: 'uncertain', attemptId: original.attemptId });
   await store.reply(root, id, { author: 'Reviewer', body: 'A separate follow-up question.' });
+  await fs.writeFile(file, '// more work\n// first\nlet x = 1;');
   const retry = await beginSubmission(root, session, { retryAttemptId: uncertain.attemptId });
   assert.deepEqual(retry.entries, original.entries);
   const readBatch = attempt => fs.readFile(attempt.reviewPath, 'utf8');
   assert.equal(await readBatch(retry), await readBatch(original));
+  assert.match(await readBatch(retry), /src\/mode\.js:2:5–2:6/);
   assert.doesNotMatch(await readBatch(retry), /separate follow-up/);
   assert.equal((await beginSubmission(root, session, { retryAttemptId: original.attemptId })).status, 'busy');
   await finishSubmission(root, retry.attemptId, 'failed');
@@ -118,6 +123,7 @@ test('an interrupted sender requires an explicit retry of its frozen snapshot', 
   const accepted = await beginSubmission(root, session, { retryAttemptId: another.attemptId });
   await finishSubmission(root, accepted.attemptId, 'sent');
   const latest = await beginSubmission(root, session);
+  assert.match(await readBatch(latest), /src\/mode\.js:3:5–3:6/);
   assert.match(await readBatch(latest), /separate follow-up/);
 });
 

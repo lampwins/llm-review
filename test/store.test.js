@@ -12,6 +12,7 @@ const {
   completeReview, activeReviewId, readCompletedReviews, readCompletedReview,
 } = require('../src/store');
 const { renderReview } = require('../src/review-file');
+const { captureAnchor } = require('../src/anchors');
 const { reviewDirectory, reviewHome } = require('../src/storage-paths');
 const { useTemporaryReviewHome } = require('./review-home');
 
@@ -74,7 +75,7 @@ test('completes open and resolved threads together, retains conversations and st
   assert.deepEqual(await readCompletedReviews(other), []);
 
   const completedReview = { id: first.id, completedAt: first.completedAt };
-  const expected = before.map(record => ({ ...record, completedReview }));
+  const expected = before.map(({ currentLocation, ...record }) => ({ ...record, completedReview }));
   assert.deepEqual((await readCompletedReview(root, first.id)).threads, expected);
   assert.deepEqual(await readThread(root, open), expected.find(t => t.id === open));
   await assert.rejects(reply(root, open, { author: 'LLM', body: 'Late reply.' }), /completed review/);
@@ -249,6 +250,7 @@ test('validates optional anchor metadata on disk before returning threads', asyn
     { windows: null }, { windows: [null] }, { windows: [[0]] }, { windows: [[0, 1, 2]] },
     { windows: [[-1, 0]] }, { windows: [[0, 0.5]] }, { windows: [[5, 0]] },
     { windows: [[0, 6]] }, { gitRef: 0 }, { sourceDigest: {} },
+    { flankLengths: 3 }, { flankLengths: [] }, { flankLengths: [4, 0] }, { flankLengths: [7, 1] },
   ]) {
     await fs.writeFile(file, JSON.stringify({ ...event, anchor: { ...seed.anchor, ...extra } }));
     await assert.rejects(readThreads(root), /Invalid review selection/);
@@ -323,6 +325,72 @@ test('CLI reads and replies through closing and reopening a thread', async t => 
   for (const [gitRef, expected] of [['', 'index'], ['HEAD', 'HEAD']]) {
     const gitId = await createThread(root, { ...seed, anchor: { ...seed.anchor, gitRef } });
     assert.ok(ok(['show', gitId]).includes(`[Git: ${expected}]`));
+  }
+});
+
+test('the installed CLI and review file follow selected characters in the saved worktree', async t => {
+  const root = await workspace(t);
+  const file = 'example.js';
+  const filename = path.join(root, file);
+  const original = 'let value = "🍊";\nrun(value);\n';
+  const anchor = captureAnchor(original, { start: { line: 0, character: 13 }, end: { line: 0, character: 15 } });
+  await fs.writeFile(filename, original);
+  const id = await createThread(root, { ...seed, path: file, anchor });
+  const before = await readThread(root, id);
+  assert.deepEqual(before.currentLocation, { kind: 'exact', range: { start: anchor.start, end: anchor.end } });
+  const cli = path.join(reviewHome(), 'cli.js');
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  await fs.writeFile(filename, '\uFEFF// prepended\r\n' + original.replaceAll('\n', '\r\n'));
+  const moved = JSON.parse(run('show', id, '--json'));
+  assert.deepEqual(moved.anchor, before.anchor);
+  assert.deepEqual(moved.history, before.history);
+  assert.equal(moved.threadUrl, before.threadUrl);
+  assert.deepEqual(moved.currentLocation, {
+    kind: 'moved', range: { start: { line: 1, character: 13 }, end: { line: 1, character: 15 } },
+  });
+  assert.deepEqual(JSON.parse(run('list', '--json'))[0].currentLocation, moved.currentLocation);
+  assert.match(run('list'), /example\.js:2:14–2:16/);
+  const markdown = await fs.readFile(JSON.parse(run('locate', '--json')).reviewFile, 'utf8');
+  for (const text of [markdown, run('show', id)]) {
+    assert.match(text, /Location in the saved worktree[\s\S]+example\.js:2:14–2:16/);
+    assert.match(text, /Original selection[\s\S]+example\.js:1:14–1:16/);
+  }
+  await fs.writeFile(filename, '// prepended\n' + original.replace('🍊', 'apricot'));
+  assert.deepEqual(JSON.parse(run('show', id, '--json')).currentLocation, {
+    kind: 'modified', range: { start: { line: 1, character: 13 }, end: { line: 1, character: 20 } },
+  });
+  assert.match(run('list'), /example\.js:2:14–2:21 \(selection edited\)/);
+  await fs.writeFile(filename, 'another file entirely\n');
+  assert.deepEqual(JSON.parse(run('show', id, '--json')).currentLocation, { kind: 'outdated' });
+  assert.doesNotMatch(run('list'), /example\.js:\d/);
+  const archived = await completeReview(root);
+  assert.equal(JSON.parse(run('show', id, '--json')).currentLocation, undefined);
+  assert.doesNotMatch(run('history', archived.id), /Location in the saved worktree/);
+});
+
+test('unreadable source locations retain the thread without exposing an unrelated range', async t => {
+  const root = await workspace(t);
+  const file = path.join(root, 'sample');
+  const id = await createThread(root, { ...seed, path: 'sample' });
+  const unavailable = async () => assert.deepEqual((await readThread(root, id)).currentLocation, { kind: 'unavailable' });
+  await unavailable();
+  await fs.writeFile(file, Buffer.from('let x = 1;\0bin'));
+  await unavailable();
+  await fs.writeFile(file, Buffer.from([0xff, 0x90]));
+  await unavailable();
+  await fs.unlink(file);
+  await fs.mkdir(file);
+  await unavailable();
+  if (process.platform !== 'win32') {
+    const outside = path.join(await workspace(t), 'source.txt');
+    await fs.writeFile(outside, 'let x = 1;');
+    await fs.rmdir(file);
+    await fs.symlink(outside, file);
+    await unavailable();
   }
 });
 

@@ -24,7 +24,6 @@ async function activate(context) {
     openFolder: root => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root), { forceNewWindow: true }),
   });
   const bindings = new WeakMap();
-  const docTimers = new Map();
   const controller = vscode.comments.createCommentController('llm-review', 'LLM Review');
   const totals = createReviewTotals(vscode, sessions);
   let totalsTimer;
@@ -139,6 +138,11 @@ async function activate(context) {
     return { session, path: relative, gitRef };
   }
 
+  function scheduleRefresh(session) {
+    clearTimeout(session.timer);
+    session.timer = setTimeout(() => session.run(() => session.refresh()).catch(report), 75);
+  }
+
   function addFolder(folder) {
     if (!['file', 'vscode-remote'].includes(folder.uri.scheme)) return;
     const session = new WorkspaceReviews(folder, controller, bindings, source, reviewsChanged);
@@ -148,10 +152,7 @@ async function activate(context) {
       if (session.closed) return;
       const base = folder.uri.scheme === 'file' ? local : local.with({ scheme: folder.uri.scheme, authority: folder.uri.authority });
       session.reviewFileUri = vscode.Uri.joinPath(base, 'review.md');
-      const changed = () => {
-        clearTimeout(session.timer);
-        session.timer = setTimeout(() => session.run(() => session.refresh()).catch(report), 75);
-      };
+      const changed = () => scheduleRefresh(session);
       // A new thread and a completed review are published in different directories.
       const watchers = ['events', 'submissions'].map(name => {
         const pattern = new vscode.RelativePattern(vscode.Uri.joinPath(base, name), '**');
@@ -184,48 +185,38 @@ async function activate(context) {
     },
   };
 
-  function updateDocument(doc) {
+  function updateDocument(doc, changes) {
     const target = source(doc.uri);
+    if (target) target.session.updateDocument(doc, target, changes);
+  }
+  // External agents can edit a reviewed file while its editor is closed.
+  function savedFileChanged(uri) {
+    const target = source(uri);
     if (!target) return;
-    for (const item of target.session.items.values()) {
-      if (item.data.path !== target.path || item.views.has(doc.uri.toString())) continue;
-      if (target.gitRef === undefined || target.gitRef === item.data.anchor.gitRef) {
-        target.session.attach(item, doc.uri);
+    for (const { data } of target.session.items.values()) {
+      if (data.path === target.path || data.path.startsWith(target.path + '/')) {
+        scheduleRefresh(target.session);
+        return;
       }
     }
-    target.session.updateDocument(doc);
   }
+  const worktreeFiles = vscode.workspace.createFileSystemWatcher('**/*');
+  worktreeFiles.onDidCreate(savedFileChanged);
+  worktreeFiles.onDidChange(savedFileChanged);
+  worktreeFiles.onDidDelete(savedFileChanged);
   context.subscriptions.push(
+    worktreeFiles,
     vscode.window.onDidChangeActiveTextEditor(updateFinishButton),
     vscode.workspace.onDidGrantWorkspaceTrust(updateFinishButton),
     vscode.workspace.onDidOpenTextDocument(updateDocument),
     vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
-      if (!contentChanges.length || !source(document.uri)) return;
-      clearTimeout(docTimers.get(document));
-      docTimers.set(document, setTimeout(() => {
-        docTimers.delete(document);
-        updateDocument(document);
-      }, 150));
+      if (contentChanges.length) updateDocument(document, contentChanges);
     }),
+    vscode.workspace.onDidSaveTextDocument(doc => savedFileChanged(doc.uri)),
     vscode.workspace.onDidCloseTextDocument(doc => {
-      clearTimeout(docTimers.get(doc));
-      docTimers.delete(doc);
-      if (doc.uri.scheme !== 'git' && doc.uri.scheme !== snapshotScheme) return;
-      const session = source(doc.uri)?.session ?? snapshotItem(doc.uri)?.session;
-      if (!session) return;
-      for (const item of session.items.values()) {
-        const key = doc.uri.toString();
-        const thread = item.views.get(key);
-        if (!thread) continue;
-        // Keep a discoverable thread after a transient diff or excerpt editor closes.
-        if (item.views.size === 1) {
-          if (doc.uri.scheme === snapshotScheme) continue;
-          session.attach(item, session.fileUri(item));
-        }
-        thread.dispose();
-        item.views.delete(key);
-        reviewsChanged();
-      }
+      const snapshot = doc.uri.scheme === snapshotScheme && snapshotItem(doc.uri);
+      if (snapshot) snapshot.session.syncViews(snapshot.item);
+      else updateDocument(doc);
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
       for (const folder of removed) {
@@ -245,7 +236,6 @@ async function activate(context) {
     }),
     { dispose() {
       clearTimeout(totalsTimer);
-      for (const timer of docTimers.values()) clearTimeout(timer);
       for (const session of sessions.values()) session.dispose();
     } },
   );
@@ -353,8 +343,11 @@ async function activate(context) {
     const choices = [];
     for (const session of sessions.values()) {
       for (const item of session.items.values()) {
-        const { path: file, anchor, status, messages, updatedAt } = item.data;
-        const location = file + ':' + (anchor.start.line + 1) + ':' + (anchor.start.character + 1);
+        const { path: file, status, messages, updatedAt } = item.data;
+        const current = session.worktreeLocation(item);
+        const start = current?.kind === 'outdated' ? undefined : current?.range?.start;
+        const location = start ? file + ':' + (start.line + 1) + ':' + (start.character + 1)
+          : file + ' · current location unavailable';
         choices.push({ label: messages[0].body.replace(/\s+/g, ' ').slice(0, 160),
           description: status + ' · ' + (sessions.size > 1 ? session.folder.name + '/' : '') + location,
           detail: messages.length > 1 ? messages.at(-1).author + ' · ' + messages.at(-1).body.replace(/\s+/g, ' ').slice(0, 160) : undefined,

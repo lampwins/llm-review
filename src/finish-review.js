@@ -22,7 +22,7 @@ async function submitReview(root, threadId, options = {}) {
     'When you address a thread, record the change in a reply and use the conditional resolve command printed for that thread in the submitted file. It keeps the thread open if the reviewer added a follow-up.',
     'Later review comments will arrive in a separate submission.',
     'Finish with a bullet summary in this conversation. Give each thread you addressed or left awaiting feedback its own bullet. State the outcome or outstanding question, and include relevant verification.',
-    'End each thread bullet with a Markdown link labeled with its file and line. Use the exact threadUrl from show THREAD_ID --json or the thread link in the submitted file. If neither is available, include the file, line, and thread ID.',
+    'After editing, run show THREAD_ID --json again. End each thread bullet with its threadUrl and label it with the file and currentLocation.range.start.line plus one. If there is no current range, label it with the file alone. If the URL is unavailable, use the link in the submitted file or include the thread ID.',
   ].join('\n');
 
   let receipt;

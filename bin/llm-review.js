@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { parseArgs } = require('node:util');
 const store = require('../src/store');
-const { location, eventVerbs, renderCompletedReview } = require('../src/review-file');
+const { location, worktreeLocation, eventVerbs, renderCompletedReview } = require('../src/review-file');
 const { reviewDirectory } = require('../src/storage-paths');
 
 const usage = `Usage: llm-review [--workspace <folder>] <command>
@@ -21,7 +21,9 @@ const usage = `Usage: llm-review [--workspace <folder>] <command>
 
 Run from a reviewed workspace or a subdirectory, or select its root with --workspace.
 For reply, resolve, or reopen, use --author <name> to override the default author "LLM".
-JSON output includes the original zero-based, UTF-16, end-exclusive selection and a VS Code threadUrl.`;
+JSON output includes the original anchor and a VS Code threadUrl. Active threads also include currentLocation
+from the saved worktree, with a range when the context can be located. Ranges use zero-based lines
+and UTF-16 columns with an exclusive end.`;
 
 const flags = {
   workspace: { type: 'string' }, all: { type: 'boolean' }, json: { type: 'boolean' },
@@ -44,7 +46,9 @@ function describe(thread) {
   const source = thread.anchor.gitRef === undefined ? '' : ` [Git: ${thread.anchor.gitRef || 'index'}]`;
   const lines = [`[${thread.status}] ${thread.id}`];
   if (thread.completedReview) lines.push(`Completed review ${thread.completedReview.id} · ${thread.completedReview.completedAt}`);
-  lines.push(thread.threadUrl, `Original selection at ${location(thread)}${source} (1-based, end exclusive)`, original);
+  lines.push(thread.threadUrl);
+  if (thread.currentLocation) lines.push('Location in the saved worktree: ' + worktreeLocation(thread));
+  lines.push(`Original selection at ${location(thread)}${source} (1-based, end exclusive)`, original);
   for (const event of thread.history) {
     lines.push('', `${event.createdAt}  ${event.author} ${eventVerbs[event.type]}`);
     if (event.body !== undefined) lines.push(indent(event.body));
@@ -56,7 +60,7 @@ function summary(thread) {
   const body = thread.messages[0].body.replace(/\s+/g, ' ').trim();
   const preview = body.length <= 120 ? body : body.slice(0, 119) + '…';
   const count = thread.messages.length;
-  return `[${thread.status}] ${thread.id}  ${location(thread)}  (${count} ${count === 1 ? 'message' : 'messages'})\n    ${preview}`;
+  return `[${thread.status}] ${thread.id}  ${worktreeLocation(thread)}  (${count} ${count === 1 ? 'message' : 'messages'})\n    ${preview}`;
 }
 
 async function history(root, id, json) {

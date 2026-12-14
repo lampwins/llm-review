@@ -2,7 +2,7 @@
   "name": "llm-review",
   "displayName": "LLM Review",
   "description": "Review AI-generated code with inline comments, follow up with your coding agent, and keep a review history for each worktree.",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "icon": "media/icon.png",
   "publisher": "lampwins",
   "author": "John Anderson",

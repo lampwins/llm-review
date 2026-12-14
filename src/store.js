@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { O_RDONLY, O_NOFOLLOW } = require('node:fs').constants;
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { locateAnchor } = require('./anchors');
 const { renderReview, threadUrl, latestReviewerEvent, installCli, redirectLegacyCli, writeGenerated, markdownMarker } = require('./review-file');
 const { ensureReviewHome, workspaceLocation, canonicalPath, directory, readRegular } = require('./storage-paths');
 
@@ -37,6 +38,13 @@ function validateSelection(file, anchor) {
       Array.isArray(pair) && pair.length === 2 && pair.every((value, i) =>
         Number.isSafeInteger(value) && value >= 0 && value <= limits[i]))) {
       throw new Error('Invalid review selection context windows.');
+    }
+  }
+  if (anchor.flankLengths != null) {
+    const limits = [anchor.before.length, anchor.after.length];
+    if (!Array.isArray(anchor.flankLengths) || anchor.flankLengths.length !== 2 ||
+        !anchor.flankLengths.every((n, i) => Number.isSafeInteger(n) && n > 0 && n <= limits[i])) {
+      throw new Error('Invalid review selection context lengths.');
     }
   }
   if ((anchor.sourceDigest !== undefined && typeof anchor.sourceDigest !== 'string') ||
@@ -234,8 +242,30 @@ async function readCompletedReviews(root) {
   return (await readCompletions(events)).reviews.reverse();
 }
 
-async function loadActiveThreads(root, events, byThread) {
-  const workspace = await canonicalPath(path.resolve(root));
+async function savedSource(root, relativePath) {
+  try {
+    const file = await fs.realpath(path.join(root, relativePath));
+    const relative = path.relative(root, file);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+    const bytes = await readRegular(file, null);
+    if (!bytes) return;
+    let encoding = 'utf-8';
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+    const source = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    if (!source.includes('\0')) return source;
+  } catch {
+    // A removed, unreadable or binary file still has a reviewable original selection.
+  }
+}
+
+function currentLocation(source, anchor) {
+  if (source === undefined) return { kind: 'unavailable' };
+  const { kind, range } = locateAnchor(source, anchor);
+  return kind === 'outdated' ? { kind } : { kind, range };
+}
+
+async function loadActiveThreads(workspace, events, byThread) {
   const threads = [];
   for (const entry of await fs.readdir(events, { withFileTypes: true })) {
     if (!entry.isDirectory() || !uuid.test(entry.name) || byThread.has(entry.name)) continue;
@@ -250,18 +280,30 @@ async function readThreads(root) {
   const events = await eventDirectory(root, false);
   if (!events) return [];
   const { byThread } = await readCompletions(events);
-  return loadActiveThreads(root, events, byThread);
+  const workspace = await canonicalPath(path.resolve(root));
+  const threads = await loadActiveThreads(workspace, events, byThread);
+  const byFile = new Map();
+  for (const thread of threads) {
+    if (!byFile.has(thread.path)) byFile.set(thread.path, []);
+    byFile.get(thread.path).push(thread);
+  }
+  for (const [file, records] of byFile) {
+    const source = await savedSource(workspace, file);
+    for (const thread of records) thread.currentLocation = currentLocation(source, thread.anchor);
+  }
+  return threads;
 }
 
 async function completeReview(root, { expectedReviewId } = {}) {
   const events = await eventDirectory(root, false);
   if (!events) return null;
+  const workspace = await canonicalPath(path.resolve(root));
   for (;;) {
     const { dir, sequence, reviews, byThread } = await readCompletions(events);
     const currentId = reviews.at(-1)?.id ?? null;
     if (expectedReviewId === undefined) expectedReviewId = currentId;
     if (currentId !== expectedReviewId) return null;
-    const threads = await loadActiveThreads(root, events, byThread);
+    const threads = await loadActiveThreads(workspace, events, byThread);
     if (!threads.length) return null;
     const review = { id: randomUUID(), completedAt: new Date().toISOString(), threadIds: threads.map(t => t.id) };
     await directory(dir, true);
@@ -284,7 +326,8 @@ async function ensureReviewFiles(root) {
     // Recheck after the atomic rename so a slower writer repairs a stale snapshot.
     const latest = await readThreads(root);
     if (threads.length === latest.length && threads.every((thread, i) =>
-      thread.id === latest[i].id && thread.history.at(-1).id === latest[i].history.at(-1).id)) return latest;
+      thread.id === latest[i].id && thread.history.at(-1).id === latest[i].history.at(-1).id &&
+      JSON.stringify(thread.currentLocation) === JSON.stringify(latest[i].currentLocation))) return latest;
     threads = latest;
   }
 }
@@ -358,6 +401,7 @@ async function loadRecord(workspace, dir, id, completedReview) {
   if (!thread) throw new Error(`Unknown thread: ${id}`);
   thread.threadUrl = threadUrl(workspace, id);
   if (completedReview) thread.completedReview = completedReview;
+  else thread.currentLocation = currentLocation(await savedSource(workspace, thread.path), thread.anchor);
   return thread;
 }
 

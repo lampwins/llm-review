@@ -123,7 +123,7 @@ async function exercise(vscode, workspace, node) {
     assert.ok(content.includes(part), 'Missing from completed review: ' + part);
   }
   const nextOpening = 'Review the next change separately.';
-  await addThread(nextOpening);
+  const nextThread = await addThread(nextOpening);
   const current = JSON.parse(await cli('list', '--all', '--json'));
   assert.equal(current.length, 1);
   assert.equal(current[0].messages[0].body, nextOpening);
@@ -132,6 +132,52 @@ async function exercise(vscode, workspace, node) {
   assert.ok(currentReview.includes(nextOpening));
   assert.ok(!currentReview.includes(record.id));
   assert.deepEqual(JSON.parse(await cli('history', '--json')), [closed]);
+
+  const source = await vscode.window.showTextDocument(doc);
+  const rangeOnLine = line => new vscode.Range(line, 6, line, 10);
+  assert.ok(await source.edit(edit => edit.insert(new vscode.Position(0, 0), '// first\n// second\n')));
+  await until(() => nextThread.range?.isEqual(rangeOnLine(2)), 'Thread did not follow an unsaved insertion.');
+  assert.equal(doc.getText(nextThread.range), 'mode');
+  const onDisk = JSON.parse(await cli('show', current[0].id, '--json'));
+  assert.equal(onDisk.currentLocation.range.start.line, 0);
+  assert.ok(await source.edit(edit => edit.delete(new vscode.Range(0, 0, 1, 0))));
+  await until(() => nextThread.range?.isEqual(rangeOnLine(1)), 'Thread did not follow an unsaved deletion.');
+  assert.ok(await doc.save());
+
+  const saved = doc.getText();
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  await fs.writeFile(doc.uri.fsPath, '// externally inserted\n' + saved);
+  await until(() => nextThread.range?.isEqual(rangeOnLine(2)),
+    'Closed editor thread did not follow the external file edit in Comments.');
+  const moved = JSON.parse(await cli('show', current[0].id, '--json'));
+  assert.deepEqual(moved.currentLocation, {
+    kind: 'moved', range: { start: { line: 2, character: 6 }, end: { line: 2, character: 10 } },
+  });
+  assert.deepEqual(moved.anchor, current[0].anchor);
+  const reopened = await vscode.workspace.openTextDocument(doc.uri);
+  const reopenedEditor = await vscode.window.showTextDocument(reopened);
+  assert.equal(reopened.getText(nextThread.range), 'mode');
+  const duplicate = reopened.lineAt(2).text;
+  assert.ok(await reopenedEditor.edit(edit => {
+    edit.insert(new vscode.Position(0, 0), duplicate + '\n');
+    edit.insert(new vscode.Position(1, 0), '// another insertion\n');
+  }));
+  await until(() => nextThread.range?.isEqual(rangeOnLine(4)),
+    'The thread followed the new duplicate instead of the original occurrence.');
+  assert.ok(await reopenedEditor.edit(edit => edit.replace(new vscode.Range(4, 7, 4, 9), 'utabl')));
+  const modified = new vscode.Range(4, 6, 4, 13);
+  await until(() => nextThread.range?.isEqual(modified) && nextThread.label === 'LLM Review · selection edited',
+    'An edit inside the selection did not update the thread range and label.');
+  assert.equal(reopened.getText(modified), 'mutable');
+  assert.equal(reopened.getText(rangeOnLine(0)), 'mode');
+  const originalView = await command('original', nextThread);
+  assert.equal((await vscode.workspace.openTextDocument(originalView.uri)).getText(), 'mode');
+  await vscode.window.showTextDocument(reopened);
+  await vscode.commands.executeCommand('undo');
+  await until(() => nextThread.range?.isEqual(rangeOnLine(4)) && nextThread.label === 'LLM Review · selection moved',
+    'Undo did not restore the thread to the reviewed text.');
+  assert.equal(reopened.getText(nextThread.range), 'mode');
+  assert.ok(await reopened.save());
 }
 
 async function run() {

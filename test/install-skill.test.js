@@ -51,7 +51,7 @@ test('upgrades earlier released skills and preserves a customized copy', async t
 
   const file = path.join(homeDir, '.agents', 'skills', 'review-followup', 'SKILL.md');
   await fs.mkdir(path.dirname(file), { recursive: true });
-  for (const version of ['0.3.0', '0.4.0', '0.6.0']) {
+  for (const version of ['0.3.0', '0.4.0', '0.6.0', '0.7.0']) {
     const previous = await fs.readFile(path.join(__dirname, 'fixtures', `skill-${version}.md`), 'utf8');
     assert.notEqual(current, previous);
     await fs.writeFile(file, previous);

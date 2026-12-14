@@ -35,13 +35,61 @@ test('finds the selected occurrence among identical lines following a nearby edi
   assert.deepEqual(locateAnchor(edited, anchor), { range: range(5, 2, 5, 7), kind: 'moved' });
 });
 
-test('marks an edited selection outdated even when a duplicate survives elsewhere', () => {
+test('tracks an edited selection between its original boundaries when a duplicate survives elsewhere', () => {
   const source = 'function first() {\n  run();\n}\nfunction second() {\n  run();\n}\n';
   const anchor = captureAnchor(source, range(1, 2, 1, 7));
-  assert.deepEqual(locateAnchor(source.replace('run()', 'halt()'), anchor), {
-    range: range(1, 2, 1, 2),
-    kind: 'outdated',
+  const edited = '// new\n' + source.replace('run()', 'halt()');
+  assert.deepEqual(locateAnchor(edited, anchor), {
+    range: range(2, 2, 2, 8),
+    kind: 'modified',
   });
+  const again = '\n\n' + edited.replace('halt()', 'await start()');
+  assert.deepEqual(locateAnchor(again, anchor), { range: range(4, 2, 4, 15), kind: 'modified' });
+  assert.equal(locateAnchor(source.replace('run()', ''), anchor).kind, 'outdated');
+  assert.equal(locateAnchor(source.slice(source.indexOf('function second')), anchor).kind, 'outdated');
+});
+
+test('a short call follows its function when neighboring functions trade places', () => {
+  const first = 'function first() {\n  run();\n}\n';
+  const second = 'function second() {\n  run();\n}\n';
+  const anchor = captureAnchor(first + second, range(1, 2, 1, 7));
+  assert.deepEqual(locateAnchor(second + first, anchor), { range: range(4, 2, 4, 7), kind: 'moved' });
+  const third = 'function third() {\n  run();\n}\n';
+  assert.equal(locateAnchor(third + second + first, anchor).kind, 'outdated');
+});
+
+test('a bounded replacement takes priority over the isolated old text in another block', () => {
+  const source = 'function balance() {\n  return calculateBalance(id);\n}\n';
+  const anchor = captureAnchor(source, range(1, 9, 1, 29));
+  const modified = source.replace('calculateBalance(id)', 'ledger.total(id)') + 'audit(calculateBalance(id));\n';
+  assert.deepEqual(locateAnchor(modified, anchor), { kind: 'modified', range: range(1, 9, 1, 25) });
+});
+
+test('relocates a revised multiline selection after line removal, including older serialized anchors', () => {
+  const source = '// initial\r\nfunction choose() {\r\n  /* start */old(\r\n    value);/* end */\r\n}';
+  const saved = captureAnchor(source, range(2, 13, 3, 11));
+  const modified = source.replace('// initial\r\n', '').replace('old(\r\n    value);', 'choose("🍇");').replaceAll('\r\n', '\n');
+  const expected = { kind: 'modified', range: range(1, 13, 1, 26) };
+  assert.deepEqual(locateAnchor(modified, saved), expected);
+  // A legacy anchor can use both full flanks if they still survive.
+  const legacy = { ...saved };
+  delete legacy.flankLengths;
+  delete legacy.windows;
+  assert.deepEqual(locateAnchor('// shifted\r\n' + source.replace('old(\r\n    value);', 'choose("🍇");'), legacy), {
+    kind: 'modified', range: range(3, 13, 3, 26),
+  });
+});
+
+test('repeated, missing or separated boundary fragments cannot identify a replacement', () => {
+  const fragment = 'function doWork() {\n  return original;\n}\n';
+  const anchor = captureAnchor(fragment, range(1, 9, 1, 17));
+  const rewritten = fragment.replace('original', 'replacement');
+  assert.equal(locateAnchor(rewritten + rewritten, anchor).kind, 'outdated');
+  assert.equal(locateAnchor(fragment.replace('original', '  '), anchor).kind, 'outdated');
+  assert.equal(locateAnchor(fragment.replace('original', 'elsewhere();\n'.repeat(200)), anchor).kind, 'outdated');
+  const legacy = captureAnchor('{original}', range(0, 1, 0, 9));
+  delete legacy.flankLengths;
+  assert.equal(locateAnchor('{someDifferentCode}', legacy).kind, 'outdated');
 });
 
 test('clamps an obsolete anchor to the end of the current document', () => {

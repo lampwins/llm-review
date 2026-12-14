@@ -32,13 +32,13 @@ async function ensureReviewHome(home = reviewHome()) {
   await directory(home, true);
 }
 
-async function readRegular(file) {
+async function readRegular(file, encoding = 'utf8') {
   let handle;
   try {
     if (!(await fs.lstat(file)).isFile()) throw new Error('Expected a regular file at ' + file);
     handle = await fs.open(file, O_RDONLY | (O_NOFOLLOW || 0) | (O_NONBLOCK || 0));
     if (!(await handle.stat()).isFile()) throw new Error('Expected a regular file at ' + file);
-    return await handle.readFile('utf8');
+    return await handle.readFile(encoding);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   } finally {

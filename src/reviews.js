@@ -6,6 +6,12 @@ const { locateAnchor } = require('./anchors');
 const { showHistory } = require('./review-history');
 
 const snapshotScheme = 'llm-review-original';
+const locationLabels = {
+  exact: 'LLM Review',
+  moved: 'LLM Review · selection moved',
+  modified: 'LLM Review · selection edited',
+  original: 'LLM Review · original selection',
+};
 
 function toRange({ start, end }) {
   return new vscode.Range(start.line, start.character, end.line, end.character);
@@ -16,7 +22,33 @@ function sameUri(a, b) {
 }
 
 function openDocument(uri) {
-  return vscode.workspace.textDocuments.find(doc => sameUri(doc.uri, uri));
+  return vscode.workspace.textDocuments.find(doc => !doc.isClosed && sameUri(doc.uri, uri));
+}
+
+// Offsets in one change event all refer to the previous document version.
+function trackSelection(previous, changes, doc, anchor) {
+  let shift = 0;
+  let growth = 0;
+  let touched = false;
+  for (const { rangeOffset, rangeLength, text } of changes) {
+    const end = rangeOffset + rangeLength;
+    if (end <= previous.start) shift += text.length - rangeLength;
+    else if (rangeOffset < previous.end) {
+      // An edit crossing a boundary can move the code elsewhere in the file.
+      if (rangeOffset < previous.start || end > previous.end) return;
+      touched = true;
+      growth += text.length - rangeLength;
+    }
+  }
+  if (touched && previous.end + growth <= previous.start) return;
+  const start = doc.positionAt(previous.start + shift);
+  const end = doc.positionAt(previous.end + shift + growth);
+  const range = new vscode.Range(start, end);
+  let edited = previous.location.kind === 'modified';
+  if (touched) edited = doc.getText(range).replace(/\r\n?/g, '\n') !== anchor.text.replace(/\r\n?/g, '\n');
+  if (edited) return { kind: 'modified', range };
+  const same = start.line === anchor.start.line && start.character === anchor.start.character;
+  return { kind: same ? 'exact' : 'moved', range };
 }
 
 function commentFor(event) {
@@ -70,41 +102,76 @@ class WorkspaceReviews {
     return this.fileUri(item).with({ scheme: snapshotScheme, query: item.data.id });
   }
 
-  position(item, thread, doc, text) {
-    let kind = 'exact';
-    let range = toRange(item.data.anchor);
-    if (thread.uri.scheme === snapshotScheme) {
-      kind = 'original selection';
-      // The snapshot contains only the reviewed excerpt, starting at line zero.
-      const end = item.data.anchor.end;
-      const start = item.data.anchor.start;
-      range = new vscode.Range(0, 0, end.line - start.line,
-        end.line === start.line ? end.character - start.character : end.character);
-    } else if (doc) {
-      const location = locateAnchor(text ?? doc.getText(), item.data.anchor);
-      kind = location.kind;
-      range = toRange(location.range);
+  locationInDocument(item, doc, changes, getText) {
+    const previous = item.locations.get(doc);
+    if (previous && previous.version === doc.version) return previous.location;
+    let location;
+    if (changes && previous?.version === doc.version - 1 && previous.start !== undefined) {
+      location = trackSelection(previous, changes, doc, item.data.anchor);
     }
-    if (!thread.range?.isEqual(range)) thread.range = range;
-    const labels = { exact: 'LLM Review', moved: 'LLM Review · selection moved',
-      outdated: 'LLM Review · original selection changed', 'original selection': 'LLM Review · original selection' };
-    if (thread.label !== labels[kind]) thread.label = labels[kind];
-    return kind;
+    location ??= locateAnchor(getText ? getText() : doc.getText(), item.data.anchor);
+    const entry = { version: doc.version, location };
+    if (location.kind !== 'outdated') {
+      const range = toRange(location.range);
+      entry.start = doc.offsetAt(range.start);
+      entry.end = doc.offsetAt(range.end);
+    }
+    item.locations.set(doc, entry);
+    return location;
   }
 
-  attach(item, uri, native) {
+  worktreeLocation(item) {
+    const doc = openDocument(this.fileUri(item));
+    return doc ? this.locationInDocument(item, doc) : item.data.currentLocation;
+  }
+
+  attach(item, uri, range, label, native) {
     const key = uri.toString();
     let thread = item.views.get(key);
     if (!thread) {
-      thread = native ?? this.controller.createCommentThread(uri, toRange(item.data.anchor), []);
+      thread = native ?? this.controller.createCommentThread(uri, range, []);
       item.views.set(key, thread);
       this.bindings.set(thread, { session: this, item });
       if (!native) thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
-      this.position(item, thread, openDocument(uri));
       this.render(item, thread);
       this.onChange();
     }
+    if (!thread.range?.isEqual(range)) thread.range = range;
+    if (thread.label !== label) thread.label = label;
     return thread;
+  }
+
+  syncViews(item, draft) {
+    const keep = new Set();
+    const place = (uri, location) => {
+      if (!location?.range || location.kind === 'outdated') return;
+      this.attach(item, uri, toRange(location.range), locationLabels[location.kind],
+        draft && sameUri(draft.uri, uri) ? draft : undefined);
+      keep.add(uri.toString());
+    };
+    for (const doc of vscode.workspace.textDocuments) {
+      if (doc.isClosed || doc.uri.scheme !== 'git') continue;
+      const target = this.source(doc.uri);
+      if (target?.session === this && target.path === item.data.path && target.gitRef === item.data.anchor.gitRef) {
+        place(doc.uri, this.locationInDocument(item, doc));
+      }
+    }
+    const file = this.fileUri(item);
+    if (!keep.size || openDocument(file) || item.views.has(file.toString())) {
+      place(file, this.worktreeLocation(item));
+    }
+    const snapshot = this.snapshotUri(item);
+    if (!keep.size || openDocument(snapshot)) {
+      const { start, end } = item.data.anchor;
+      const lastColumn = end.line === start.line ? end.character - start.character : end.character;
+      place(snapshot, { kind: 'original', range: new vscode.Range(0, 0, end.line - start.line, lastColumn) });
+    }
+    for (const [key, thread] of item.views) {
+      if (keep.has(key)) continue;
+      thread.dispose();
+      item.views.delete(key);
+      this.onChange();
+    }
   }
 
   render(item, thread) {
@@ -118,7 +185,7 @@ class WorkspaceReviews {
     thread.canReply = true;
   }
 
-  async applyRecord(data, draft) {
+  applyRecord(data, draft) {
     if (this.closed) return;
     let item = this.items.get(data.id);
     if (data.completedReview) {
@@ -126,33 +193,19 @@ class WorkspaceReviews {
       else draft?.dispose();
       return;
     }
-    if (item) {
-      if (item.data.history.at(-1).id === data.history.at(-1).id) return;
+    if (!item) {
+      item = { data, comments: data.history.map(commentFor), views: new Map(), locations: new WeakMap() };
+      this.items.set(data.id, item);
+    } else if (item.data.history.at(-1).id !== data.history.at(-1).id) {
       item.comments = data.history.map((event, i) =>
         item.data.history[i]?.id === event.id ? item.comments[i] : commentFor(event));
       item.data = data;
       for (const thread of item.views.values()) this.render(item, thread);
       this.onChange();
-      return;
     }
-    item = { data, comments: data.history.map(commentFor), views: new Map() };
-    this.items.set(data.id, item);
-    if (draft) this.attach(item, draft.uri, draft);
-    for (const doc of vscode.workspace.textDocuments) {
-      const target = this.source(doc.uri);
-      if (target?.session === this && target.path === data.path &&
-          (target.gitRef === undefined || target.gitRef === data.anchor.gitRef)) {
-        this.attach(item, doc.uri);
-      }
-    }
-    if (item.views.size) return;
-    let uri = this.fileUri(item);
-    try {
-      await vscode.workspace.fs.stat(uri);
-    } catch {
-      uri = this.snapshotUri(item);
-    }
-    if (!this.closed) this.attach(item, uri);
+    item.data = data;
+    this.syncViews(item, draft);
+    if (draft && !this.bindings.get(draft)?.item) draft.dispose();
   }
 
   async refresh() {
@@ -173,7 +226,7 @@ class WorkspaceReviews {
     const remaining = new Set(this.items.keys());
     for (const data of records) {
       remaining.delete(data.id);
-      await this.applyRecord(data);
+      this.applyRecord(data);
     }
     for (const id of remaining) this.removeItem(this.items.get(id));
   }
@@ -189,14 +242,13 @@ class WorkspaceReviews {
     return showHistory(this, review, threadId);
   }
 
-  updateDocument(doc) {
+  updateDocument(doc, target, changes) {
     let text;
+    const getText = () => text ??= doc.getText();
     for (const item of this.items.values()) {
-      const view = item.views.get(doc.uri.toString());
-      if (view) {
-        text ??= doc.getText();
-        this.position(item, view, doc, text);
-      }
+      if (target.path !== item.data.path || (target.gitRef !== undefined && target.gitRef !== item.data.anchor.gitRef)) continue;
+      if (!doc.isClosed) this.locationInDocument(item, doc, changes, getText);
+      this.syncViews(item);
     }
   }
 
@@ -204,17 +256,19 @@ class WorkspaceReviews {
     let doc;
     if (!original) {
       try {
-        const reviewedDiff = [...item.views.values()].find(thread => thread.uri.scheme === 'git');
-        doc = reviewedDiff && openDocument(reviewedDiff.uri);
-        doc ??= await vscode.workspace.openTextDocument(this.fileUri(item));
-        if (locateAnchor(doc.getText(), item.data.anchor).kind === 'outdated') doc = undefined;
+        const candidate = await vscode.workspace.openTextDocument(this.fileUri(item));
+        if (this.locationInDocument(item, candidate).kind !== 'outdated') doc = candidate;
       } catch {
         // The file may have been renamed or removed during the review.
       }
+      if (!doc) {
+        const diff = [...item.views.values()].find(thread => thread.uri.scheme === 'git');
+        if (diff) doc = openDocument(diff.uri);
+      }
     }
     doc ??= await vscode.workspace.openTextDocument(this.snapshotUri(item));
-    const thread = this.attach(item, doc.uri);
-    this.position(item, thread, doc);
+    this.syncViews(item);
+    const thread = item.views.get(doc.uri.toString());
     const editor = await vscode.window.showTextDocument(doc);
     editor.selection = new vscode.Selection(thread.range.start, thread.range.end);
     editor.revealRange(thread.range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);

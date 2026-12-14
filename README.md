@@ -4,10 +4,10 @@ Select code in VS Code, leave an inline comment, and continue the conversation w
 
 ## Install
 
-Run `npm run package` to build `dist/llm-review-0.7.2.vsix`, then choose **Extensions: Install from VSIX…** in VS Code. You can also install the package from the terminal.
+Run `npm run package` to build `dist/llm-review-0.7.3.vsix`, then choose **Extensions: Install from VSIX…** in VS Code. You can also install the package from the terminal.
 
 ```sh
-code --install-extension dist/llm-review-0.7.2.vsix
+code --install-extension dist/llm-review-0.7.3.vsix
 ```
 
 Use desktop VS Code 1.90 or later and Node.js 18 or later on the machine holding the worktree. **Finish Review** also uses the Codex CLI on that machine. It requires a version with `codex queue --resume`; the adapter targets CLI 0.174.0. Set **LLM Review › Codex Executable** to an absolute path if VS Code cannot find `codex`. Building the VSIX uses Python 3.
@@ -52,7 +52,7 @@ The agent ends each pass with a bullet per thread, including the outcome or rema
 
 **Finish Review** queues a snapshot in Codex and keeps the current review open for replies. Choose it from the status bar while threads are open, or run it from the Command Palette. The first submission of each review prompts for a Codex session in this worktree unless you already chose one for that review. Subsequent submissions to that session include open threads with new reviewer messages or a reviewer reopening. Completing the review clears that selection so you can send the next review to a different conversation.
 
-A thread follows its selection when the extension can identify the same code after an edit. A changed or ambiguous selection is labeled in the editor. **Show Original Selection** opens the saved excerpt. Browsing a thread on missing or outdated code opens that excerpt with the full conversation.
+Comments follow edits in the editor and changes saved by an external agent. If the selected code is rewritten, the extension uses its surrounding code to locate the edit. When the current file no longer identifies the selection, the thread opens on the original excerpt. **Show Original Selection** always opens the excerpt captured when the comment was posted.
 
 ## Review storage and delivery
 
@@ -82,7 +82,7 @@ node "$cli" reopen THREAD_ID
 
 `list` shows open threads in the current review. Add `--all` to include its resolved threads. `history` lists completed reviews newest first, and `history REVIEW_ID` shows the conversations in one review. `show THREAD_ID` works across reviews. Each of these commands accepts `--json`. A thread from a completed review includes its `completedReview` ID and completion time in JSON.
 
-Use `--workspace /path/to/worktree` to select a checkout explicitly, including its former path when reading an archived review. Each thread record includes a `threadUrl` for opening its conversation in an existing checkout. JSON ranges use zero-based lines and UTF-16 character offsets with an exclusive end. Use `reply THREAD_ID --stdin` for multiline replies and `--author NAME` to identify a particular agent. Human posts use the **LLM Review › Author** setting.
+Use `--workspace /path/to/worktree` to select a checkout explicitly, including its former path when reading an archived review. Each thread record includes a `threadUrl` for opening its conversation in an existing checkout. Active threads report the selection in the saved worktree as `currentLocation`, with a `range` when the code can be located. The original excerpt and coordinates are always available in `anchor`. VS Code also tracks unsaved edits in the open document. JSON ranges use zero-based lines and UTF-16 character offsets with an exclusive end. Use `reply THREAD_ID --stdin` for multiline replies and `--author NAME` to identify a particular agent. Human posts use the **LLM Review › Author** setting.
 
 ## Development
 

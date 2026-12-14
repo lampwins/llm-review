@@ -14,6 +14,14 @@ function isId(value) {
   return typeof value === 'string' && uuid.test(value);
 }
 
+function validLocation(location) {
+  if (location === undefined || location?.kind === 'unavailable' || location?.kind === 'outdated') return true;
+  if (!['exact', 'moved', 'modified'].includes(location?.kind)) return false;
+  return [location.range?.start, location.range?.end].every(point =>
+    Number.isSafeInteger(point?.line) && point.line >= 0 &&
+    Number.isSafeInteger(point?.character) && point.character >= 0);
+}
+
 function validEvent(event) {
   if (!isId(event?.id)) return false;
   if (event.type === 'complete') return store.isReviewCompletion(event);
@@ -25,7 +33,8 @@ function validEvent(event) {
     Number.isSafeInteger(event.startedAt) && event.startedAt > 0 &&
     (event.retryOf === undefined || isId(event.retryOf)) &&
     Array.isArray(event.entries) && event.entries.length > 0 &&
-    event.entries.every(entry => isId(entry?.threadId) && isId(entry.reviewerEventId) && isId(entry.throughEventId));
+    event.entries.every(entry => isId(entry?.threadId) && isId(entry.reviewerEventId) && isId(entry.throughEventId) &&
+      validLocation(entry.currentLocation));
 }
 
 async function directory(root, create) {
@@ -165,7 +174,7 @@ function recoverSnapshot(threads, entries) {
     const index = thread?.history.findIndex(event => event.id === entry.throughEventId);
     if (index === undefined || index < 0) throw new Error('The submitted review history is missing for ' + entry.threadId);
     const history = thread.history.slice(0, index + 1);
-    return { ...thread, status: 'open', updatedAt: history.at(-1).createdAt, history,
+    return { ...thread, currentLocation: entry.currentLocation, status: 'open', updatedAt: history.at(-1).createdAt, history,
       messages: history.filter(event => event.type === 'created' || event.type === 'reply') };
   });
 }
@@ -199,7 +208,8 @@ async function beginSubmission(root, sessionId, { retryAttemptId, reviewId } = {
         if (thread.status !== 'open') continue;
         const reviewer = store.latestReviewerEvent(thread);
         if (!reviewer || reviewer.id === sent.get(thread.id)) continue;
-        entries.push({ threadId: thread.id, throughEventId: thread.history.at(-1).id, reviewerEventId: reviewer.id });
+        entries.push({ threadId: thread.id, throughEventId: thread.history.at(-1).id,
+          reviewerEventId: reviewer.id, currentLocation: thread.currentLocation });
         threads.push(thread);
       }
     }
